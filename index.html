@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="QM Thực địa">
+<meta name="theme-color" content="#0b1d2a">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+<title>Quỳnh Mai Land – Bản đồ thực địa</title>
+</head>
+<body>
+<div id="map">
+  <canvas id="cBase"></canvas>
+  <canvas id="cVec"></canvas>
+  <canvas id="cCad"></canvas>
+  <canvas id="cTop"></canvas>
+</div>
+
+<div id="topbar">
+  <form id="searchForm" autocomplete="off">
+    <input id="searchInp" type="search" inputmode="text" placeholder="Tờ/thửa, tên, tọa độ…" enterkeyhint="go">
+    <button type="submit" aria-label="Đến tọa độ">➜</button>
+  </form>
+  <button id="bBase" class="chip" aria-label="Đổi nền bản đồ">🛰 Vệ tinh</button>
+</div>
+
+<div id="gpsHud" class="hud hidden" role="button" tabindex="0">
+  <div id="gpsLine1"></div>
+  <div id="gpsLine2"></div>
+</div>
+
+<div id="fabs">
+  <button id="bLocate" class="fab" aria-label="Định vị vị trí của tôi">◎</button>
+  <button id="bSearch" class="fab" aria-label="Tra cứu">🔍</button>
+  <button id="bZoomIn" class="fab" aria-label="Phóng to">＋</button>
+  <button id="bZoomOut" class="fab" aria-label="Thu nhỏ">－</button>
+  <button id="bLayers" class="fab" aria-label="Lớp bản đồ">☰</button>
+  <button id="bMeasure" class="fab" aria-label="Đo">📏</button>
+  <button id="bOpacity" class="fab" aria-label="Độ trong suốt">◐</button>
+</div>
+
+<div id="bottombar">
+  <button id="bHere" class="act primary">📍 Tại vị trí tôi</button>
+  <button id="bAdd" class="act">＋ Ghi điểm</button>
+  <button id="bPts" class="act">🗂 <span id="ptCount">0</span></button>
+</div>
+
+<div id="opStrip" class="hidden"><div class="orow"><span>Nền ảnh</span><input type="range" id="sBase" min="0" max="100"><b id="sBasev"></b></div>
+  <div class="orow"><span>Quy hoạch</span><input type="range" id="sPlan" min="0" max="100"><b id="sPlanv"></b></div>
+  <div class="orow hidden" id="rowCad"><span>Địa chính</span><input type="range" id="sCad" min="0" max="100"><b id="sCadv"></b></div>
+  <div class="row" style="justify-content:space-between"><button class="btn sm" id="opReset">Đặt lại 100%</button><button class="btn sm" id="opClose">Xong</button></div></div>
+<div id="scale"><div id="scaleBar"></div><span id="scaleTxt"></span></div>
+<div id="zoomTxt"></div>
+<div id="measureHud" class="hud hidden"></div>
+<div id="toast" class="hidden"></div>
+
+<div id="sheet" class="hidden" role="dialog">
+  <div id="sheetGrab"></div>
+  <button id="sheetClose" aria-label="Đóng">✕</button>
+  <div id="sheetBody"></div>
+</div>
+
+<div id="loading"><div class="spin"></div><div id="loadTxt">Đang nạp dữ liệu quy hoạch…</div></div>
+
+<script src="app.js"></script>
+</body>
+</html>
