@@ -1,5 +1,5 @@
-const V='qm-app-v8', TILES='qm-tiles-v1', MAXT=4000;
-const SHELL=['./','index.html','app.js','style.css','manifest.webmanifest','qm.json.enc','qm.bin.enc','icon-180.png','icon-192.png','icon-512.png'];
+const V='qm-app-v12', TILES='qm-tiles-v1', MAXT=4000;
+const SHELL=['./','index.html','app.js','nap.js','style.css','manifest.webmanifest','qm.json.enc','qm.bin.enc','icon-180.png','icon-192.png','icon-512.png'];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(V).then(c=>c.addAll(SHELL).then(()=>Promise.all(['dc.json.enc','dc.bin.enc'].map(u=>c.add(u).catch(()=>{}))))).then(()=>self.skipWaiting()))});
 self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==V&&k!==TILES).map(k=>caches.delete(k)))).then(()=>self.clients.claim()))});
 async function trim(c){const ks=await c.keys();if(ks.length>MAXT)for(const k of ks.slice(0,ks.length-MAXT+300))await c.delete(k)}
