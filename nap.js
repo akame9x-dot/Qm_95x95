@@ -1,5 +1,5 @@
 'use strict';
-/* QM LAND – nạp địa chính từ ZIP: DGN V7, SHP, DXF, GeoJSON, CSV thuộc tính */
+/* QM LAND – nạp địa chính từ ZIP: DGN V7/V8, SHP, DXF, GeoJSON, CSV thuộc tính */
 
 /* ---------- lưu trữ trong máy ---------- */
 const napDB = () => new Promise((ok, no) => {
@@ -16,11 +16,12 @@ async function napTx(mode, fn) {
   });
 }
 
-/* ---------- giải nén ZIP ---------- */
+/* ---------- giải nén (deflate) và ZIP ---------- */
 function inflateRaw(src, size) {
-  const out = new Uint8Array(size);
+  let out = new Uint8Array(size || 1 << 16);
   let pos = 0, buf = 0, cnt = 0, o = 0, last = 0;
-  const bad = () => new Error('File ZIP bị hỏng');
+  const bad = () => new Error('File ZIP/DGN bị hỏng');
+  const need = n => { if (o + n > out.length) { const t = new Uint8Array(Math.max(out.length * 2, o + n)); t.set(out); out = t; } };
   const bits = n => {
     while (cnt < n) { if (pos >= src.length) throw bad(); buf |= src[pos++] << cnt; cnt += 8; }
     const v = buf & ((1 << n) - 1); buf >>>= n; cnt -= n; return v;
@@ -52,7 +53,7 @@ function inflateRaw(src, size) {
     if (type === 0) {
       buf = 0; cnt = 0;
       const len = src[pos] | (src[pos + 1] << 8); pos += 4;
-      out.set(src.subarray(pos, pos + len), o); pos += len; o += len; continue;
+      need(len); out.set(src.subarray(pos, pos + len), o); pos += len; o += len; continue;
     }
     if (type === 3) throw bad();
     let ll, dl;
@@ -76,14 +77,14 @@ function inflateRaw(src, size) {
     for (;;) {
       let s = decode(lit);
       if (s === 256) break;
-      if (s < 256) { out[o++] = s; continue; }
+      if (s < 256) { need(1); out[o++] = s; continue; }
       s -= 257; let len = LB[s] + bits(LX[s]);
       const d = decode(dist), back = DB[d] + bits(DX[d]);
-      for (; len--; o++) out[o] = out[o - back];
+      need(len); for (; len--; o++) out[o] = out[o - back];
     }
   }
-  if (o !== size) throw bad();
-  return out;
+  if (size && o !== size) throw bad();
+  return size ? out : out.slice(0, o);
 }
 async function unzip(buf) {
   const dv = new DataView(buf), u8 = new Uint8Array(buf), out = new Map();
@@ -242,8 +243,10 @@ function readShp(u8, dbf, o) {
   }
   return out;
 }
+
+/* ---------- đọc DGN V7 ---------- */
 function readDgn(u8, o) {
-  if (u8[0] === 0xD0 && u8[1] === 0xCF) throw new Error('DGN V8 – hãy lưu lại thành DGN V7');
+  if (u8[0] === 0xD0 && u8[1] === 0xCF) return readDgn8(u8, o);
   if (u8.length < 1264 || (u8[1] & 0x7f) !== 9) throw new Error('không phải DGN V7');
   const u16 = p => u8[p] | (u8[p + 1] << 8);
   const i32 = p => u8[p + 2] | (u8[p + 3] << 8) | (u8[p] << 16) | (u8[p + 1] << 24);
@@ -286,6 +289,146 @@ function readDgn(u8, o) {
   }
   return out;
 }
+
+/* ---------- đọc DGN V8 (OLE compound file) ---------- */
+function cfbOpen(u8) {
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  const ss = 1 << dv.getUint16(0x1E, true), mss = 1 << dv.getUint16(0x20, true), cutoff = dv.getUint32(0x38, true);
+  const sec = id => (id + 1) * ss, SP = 0xFFFFFFFA, fatIds = [];
+  for (let i = 0; i < 109; i++) { const v = dv.getUint32(0x4C + i * 4, true); if (v < SP) fatIds.push(v); }
+  for (let d = dv.getUint32(0x44, true), n = dv.getUint32(0x48, true); n-- > 0 && d < SP;) {
+    const b = sec(d);
+    for (let i = 0; i < ss / 4 - 1; i++) { const v = dv.getUint32(b + i * 4, true); if (v < SP) fatIds.push(v); }
+    d = dv.getUint32(b + ss - 4, true);
+  }
+  const fat = [];
+  for (const id of fatIds) { const b = sec(id); for (let i = 0; i < ss / 4; i++) fat.push(dv.getUint32(b + i * 4, true)); }
+  const chain = (start, tbl) => { const r = []; for (let id = start, g = 0; id < SP && g < 4e6; g++) { r.push(id); id = tbl[id]; if (id === undefined) break; } return r; };
+  const readBig = (start, size) => {
+    const ids = chain(start, fat), out = new Uint8Array(ids.length * ss);
+    ids.forEach((id, i) => out.set(u8.subarray(sec(id), sec(id) + ss), i * ss));
+    return size == null ? out : out.subarray(0, size);
+  };
+  const dirB = readBig(dv.getUint32(0x30, true)), dd = new DataView(dirB.buffer, dirB.byteOffset, dirB.byteLength), ent = [];
+  for (let i = 0; i * 128 + 128 <= dirB.length; i++) {
+    const p = i * 128, nl = dd.getUint16(p + 64, true);
+    ent.push({ name: new TextDecoder('utf-16le').decode(dirB.subarray(p, p + Math.max(0, nl - 2))), type: dirB[p + 66],
+      left: dd.getUint32(p + 68, true), right: dd.getUint32(p + 72, true), child: dd.getUint32(p + 76, true),
+      start: dd.getUint32(p + 116, true), size: dd.getUint32(p + 120, true) });
+  }
+  const mfStart = dv.getUint32(0x3C, true), mfB = mfStart < SP ? readBig(mfStart) : new Uint8Array(0), mf = [];
+  const mfd = new DataView(mfB.buffer, mfB.byteOffset, mfB.byteLength);
+  for (let i = 0; i + 4 <= mfB.length; i += 4) mf.push(mfd.getUint32(i, true));
+  const mini = ent[0] ? readBig(ent[0].start, ent[0].size) : new Uint8Array(0);
+  const read = e => {
+    if (e.size >= cutoff) return readBig(e.start, e.size);
+    const ids = chain(e.start, mf), out = new Uint8Array(ids.length * mss);
+    ids.forEach((id, i) => out.set(mini.subarray(id * mss, id * mss + mss), i * mss));
+    return out.subarray(0, e.size);
+  };
+  const paths = new Map();
+  const walk = (i, pre, depth) => {
+    if (i >= ent.length || depth > 200) return;
+    const e = ent[i]; walk(e.left, pre, depth + 1);
+    const full = pre + e.name; paths.set(full, e);
+    if (e.type === 1) walk(e.child, full + '/', depth + 1);
+    walk(e.right, pre, depth + 1);
+  };
+  if (ent[0]) walk(ent[0].child, '', 0);
+  return { paths, read };
+}
+function dgn8Mh(b) {
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  for (let off = 0; off + 16 <= b.length; off += 4) {
+    if (dv.getUint32(off, true) !== 0 || dv.getUint16(off + 4, true) !== 66) continue;
+    const words = dv.getUint32(off + 8, true), st = off + 4;
+    if (words < 16 || st + words * 2 !== b.length || st + 0xe8 > b.length) continue;
+    const num = dv.getFloat64(st + 0x50, true), den = dv.getFloat64(st + 0x58, true), upm = dv.getFloat64(st + 0xe0, true);
+    if (!(upm > 0)) continue;
+    return { upm, mm: num > 0 && den > 0 ? den / num : 1, origin: [dv.getFloat64(st + 0x70, true), dv.getFloat64(st + 0x78, true)] };
+  }
+  return null;
+}
+function dgn8LinkStr(e, want) {
+  const n = e.byteLength; let off = e.getUint32(8, true) * 2;
+  while (off + 12 <= n) {
+    const sz = (e.getUint8(off) + 1) * 2;
+    if (e.getUint8(off + 1) === 0x10 && e.getUint8(off + 2) === 0xd2 && e.getUint8(off + 3) === 0x56 && e.getUint32(off + 4, true) === want) {
+      const len = Math.min(e.getUint32(off + 8, true), n - off - 12), b = new Uint8Array(e.buffer, e.byteOffset + off + 12, len);
+      return (b[0] === 0xff && b[1] === 0xfd ? new TextDecoder('utf-16le').decode(b.subarray(2)) : new TextDecoder('latin1').decode(b)).replace(/\0[\s\S]*$/, '').trim();
+    }
+    if (sz < 4) break; off += sz;
+  }
+  return '';
+}
+function dgn8Text(s, o) {
+  if (s[0] === 0xff && s[1] === 0xfd) return new TextDecoder('utf-16le').decode(s.subarray(2)).replace(/\0[\s\S]*$/, '').trim();
+  if (s[0] === 0xff && s[1] === 0xfe) s = s.subarray(4);
+  return decodeText(s, o).replace(/\0/g, '').trim();
+}
+function readDgn8(u8, o) {
+  const cf = cfbOpen(u8), P = cf.paths;
+  if (!P.has('Dgn~H')) throw new Error('không phải file DGN V8');
+  const unz = b => inflateRaw(b.subarray(2));
+  const pagesOf = prefix => [...P.keys()].filter(k => k.startsWith(prefix) && /\/\$\d+$/.test(k)).sort((a, b) => +a.split('$').pop() - +b.split('$').pop());
+  const elements = key => {
+    const raw = cf.read(P.get(key)), res = [];
+    if (raw.length <= 16) return res;
+    const d = unz(raw.subarray(16)), dv = new DataView(d.buffer, d.byteOffset, d.byteLength);
+    for (let off = 0; off + 16 <= d.length;) {
+      const len = dv.getUint32(off + 8, true) * 2, st = off + 4;
+      if (len < 12 || st + len > d.length) break;
+      res.push(new DataView(d.buffer, d.byteOffset + st, len)); off = st + len;
+    }
+    return res;
+  };
+  const names = new Map();
+  try {
+    for (const k of pagesOf('Dgn^Nm/')) for (const e of elements(k))
+      if ((e.getUint32(0, true) & 0xffff) === 95 && e.getUint32(12, true) === 1) { const nm = dgn8LinkStr(e, 1); if (nm) names.set(e.getUint32(0x20, true), nm); }
+  } catch (err) { }
+  let model = null;
+  for (const k of [...P.keys()].filter(k => /^Dgn-Md\/#\d+\/Dgn~Mh$/.test(k)).sort()) {
+    const pages = pagesOf(k.replace(/Dgn~Mh$/, '') + 'Dgn^G/');
+    if (pages.length) { model = { mh: k, pages }; break; }
+  }
+  if (!model) throw new Error('DGN V8 không có đối tượng đồ họa');
+  const info = dgn8Mh(unz(cf.read(P.get(model.mh))));
+  if (!info) throw new Error('không đọc được đơn vị/gốc tọa độ của DGN V8');
+  const want = o.layers.split(',').map(s => norm(s)).filter(Boolean);
+  const out = { polys: [], paths: [], texts: [], layers: new Set(), skipped: {} }, raw = { paths: [], texts: [] };
+  for (const k of model.pages) for (const e of elements(k)) {
+    const type = e.getUint32(0, true) & 0xffff;
+    if (type === 15 || type === 16) { out.skipped['cung tròn'] = (out.skipped['cung tròn'] || 0) + 1; continue; }
+    if (![3, 4, 6, 11, 17].includes(type) || e.byteLength < 0x78) continue;
+    const lv = e.getUint32(0x0c, true), nm = names.get(lv);
+    out.layers.add(nm ? lv + ' (' + nm + ')' : String(lv));
+    const d3 = (e.getUint32(0x28, true) & 0x800) !== 0, step = d3 ? 24 : 16;
+    if (type === 17) {
+      const len = e.getUint16(0x6e, true), toff = d3 ? 0xca : 0xaa, oo = d3 ? 0xb0 : 0x98;
+      if (toff + len > e.byteLength || oo + 16 > e.byteLength) continue;
+      const t = dgn8Text(new Uint8Array(e.buffer, e.byteOffset + toff, len), o); if (!t) continue;
+      const stored = e.getFloat64(0x80, true), w = (stored > 0 ? stored : e.getFloat64(0x70, true) * 0.006 * t.length) / 2, h = e.getFloat64(0x78, true) * 0.006 / 2;
+      const a = d3 ? 2 * Math.atan2(e.getFloat64(0x90 + 24, true), e.getFloat64(0x90, true)) : e.getFloat64(0x90, true);
+      raw.texts.push([e.getFloat64(oo, true) + w * Math.cos(a) - h * Math.sin(a), e.getFloat64(oo + 8, true) + w * Math.sin(a) + h * Math.cos(a), t]);
+      continue;
+    }
+    if (want.length && !want.includes(String(lv)) && !(nm && want.includes(norm(nm)))) continue;
+    const pts = [];
+    if (type === 3) { for (const off of [0x68, 0x68 + step]) if (off + 16 <= e.byteLength) pts.push([e.getFloat64(off, true), e.getFloat64(off + 8, true)]); }
+    else { const n = e.getUint32(0x68, true); for (let i = 0; i < n && 0x70 + i * step + 16 <= e.byteLength; i++) pts.push([e.getFloat64(0x70 + i * step, true), e.getFloat64(0x78 + i * step, true)]); }
+    if (pts.length > 1) raw.paths.push(pts);
+  }
+  const ok = p => (Math.abs(p[0]) <= 180 && Math.abs(p[1]) <= 90) || (p[0] > 1e5 && p[0] < 9e5 && p[1] > 1e6 && p[1] < 2.7e6) || (p[1] > 1e5 && p[1] < 9e5 && p[0] > 1e6 && p[0] < 2.7e6);
+  const f1 = p => [(p[0] - info.origin[0]) / info.upm * info.mm, (p[1] - info.origin[1]) / info.upm * info.mm], f2 = p => [p[0] / info.upm * info.mm, p[1] / info.upm * info.mm];
+  const sample = (raw.paths[0] || [])[0] || [0, 0], f = ok(f1(sample)) ? f1 : ok(f2(sample)) ? f2 : f1;
+  out.paths = raw.paths.map(a => a.map(f)); out.texts = raw.texts.map(t => [...f(t), t[2]]);
+  const s = out.paths[0] && out.paths[0][0];
+  out.info = `DGN V8: ${out.paths.length} đường, ${out.texts.length} chữ; 1 đơn vị chính = ${info.mm} m; điểm mẫu ${s ? s[0].toFixed(1) + ', ' + s[1].toFixed(1) : '—'}`;
+  return out;
+}
+
+/* ---------- đọc DXF, GeoJSON, CSV ---------- */
 function readDxf(u8, o) {
   if (String.fromCharCode(...u8.subarray(0, 18)) === 'AutoCAD Binary DXF') throw new Error('DXF nhị phân – hãy lưu DXF ASCII');
   const L = decodeText(u8, o).split(/\r\n|\r|\n/), ents = [], out = { polys: [], paths: [], texts: [], layers: new Set(), skipped: {} };
@@ -443,6 +586,11 @@ async function napImport(file, o, log) {
   let ok = 0, csv = 0, first = null;
   for (const [name, data] of files) {
     const ext = name.split('.').pop().toLowerCase(), base = name.split('/').pop(), id = o.area + ' | ' + base;
+    if (ext === 'gtp') {
+      const h = String.fromCharCode(...data.subarray(0, 32)).replace(/[^ -~]/g, '.');
+      const hex = Array.from(data.subarray(0, 16), b => b.toString(16).padStart(2, '0')).join(' ');
+      log(`ℹ️ ${base} (${data.length} byte) | ${h} | ${hex}`); continue;
+    }
     if (!['shp', 'dgn', 'dxf', 'geojson', 'json', 'csv'].includes(ext)) continue;
     if ((ext === 'dgn' || ext === 'dxf') && side(name, '.shp')) continue;
     log('Đang đọc ' + base + '…'); await new Promise(r => setTimeout(r, 30));
@@ -460,6 +608,7 @@ async function napImport(file, o, log) {
       first = first || pt;
       log(`✅ ${base}: ${rec.polys.length} thửa, ${rec.labs.length} nhãn`);
       if (d.layers) log('Các lớp có trong file: ' + [...d.layers].join(', '));
+      if (d.info) log(d.info);
       if (d.skipped && Object.keys(d.skipped).length) log('Bỏ qua: ' + Object.entries(d.skipped).map(([k, v]) => k + ' ×' + v).join(', '));
       if (pt && (pt[0] < 103 || pt[0] > 106.5 || pt[1] < 18 || pt[1] > 20.5)) log('⚠️ Vị trí ngoài Nghệ An – kiểm tra kinh tuyến trục.');
     } catch (e) { log('❌ ' + base + ': ' + e.message); }
