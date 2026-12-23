@@ -1,18 +1,31 @@
-const V='qm-app-v14', TILES='qm-tiles-v1', MAXT=4000;
-const SHELL=['./','index.html','app.js','nap.js','style.css','manifest.webmanifest','qm.json.enc','qm.bin.enc','icon-180.png','icon-192.png','icon-512.png'];
-self.addEventListener('install',e=>{e.waitUntil(caches.open(V).then(c=>c.addAll(SHELL).then(()=>Promise.all(['dc.json.enc','dc.bin.enc'].map(u=>c.add(u).catch(()=>{}))))).then(()=>self.skipWaiting()))});
-self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==V&&k!==TILES).map(k=>caches.delete(k)))).then(()=>self.clients.claim()))});
+const V='qm-app-v16', TILES='qm-tiles-v2', MAXT=4000;
+const CORE=['./','index.html','app.js','nap.js','zoom.js','style.css','manifest.webmanifest','icon-180.png','icon-192.png','icon-512.png'];
+const DATA=['qm.json.enc','qm.bin.enc','dc.json.enc','dc.bin.enc'];
+self.addEventListener('install',e=>{
+  e.waitUntil(caches.open(V).then(c=>Promise.all([...CORE,...DATA].map(u=>c.add(u).catch(()=>{})))).then(()=>self.skipWaiting()));
+});
+self.addEventListener('activate',e=>{
+  e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==V&&k!==TILES).map(k=>caches.delete(k)))).then(()=>self.clients.claim()));
+});
 async function trim(c){const ks=await c.keys();if(ks.length>MAXT)for(const k of ks.slice(0,ks.length-MAXT+300))await c.delete(k)}
 self.addEventListener('fetch',e=>{
   const r=e.request; if(r.method!=='GET')return; const u=new URL(r.url);
   if(u.origin===location.origin){
-    e.respondWith(caches.match(r,{ignoreSearch:true}).then(h=>{
-      const net=fetch(r).then(res=>{if(res.ok)caches.open(V).then(c=>c.put(r,res.clone()));return res}).catch(()=>h);
-      return h||net;
-    }));
+    if(/\.enc$/i.test(u.pathname)){ // dữ liệu lớn: ưu tiên bộ nhớ đệm
+      e.respondWith(caches.match(r,{ignoreSearch:true}).then(h=>{
+        const net=fetch(r).then(res=>{if(res.ok){const cl=res.clone();caches.open(V).then(c=>c.put(r,cl))}return res}).catch(()=>h);
+        return h||net;
+      }));
+      return;
+    }
+    // mã nguồn: ưu tiên mạng (có bản mới dùng ngay), mất mạng thì dùng bộ nhớ đệm
+    e.respondWith((()=>{
+      const net=fetch(r).then(res=>{if(res.ok){const cl=res.clone();caches.open(V).then(c=>c.put(r,cl))}return res});
+      const timeout=new Promise((_,rej)=>setTimeout(rej,4000));
+      return Promise.race([net,timeout]).catch(()=>caches.match(r,{ignoreSearch:true}).then(h=>h||caches.match('index.html')).then(h=>h||net));
+    })());
     return;
   }
-  // ô bản đồ: ưu tiên bộ nhớ đệm, bổ sung khi có mạng
   if(/tile|MapServer|wmts/i.test(r.url)){
     e.respondWith(caches.open(TILES).then(async c=>{
       const h=await c.match(r); if(h)return h;
