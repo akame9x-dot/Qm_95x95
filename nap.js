@@ -1,5 +1,6 @@
 'use strict';
-/* QM LAND v16 – nạp địa chính từ ZIP: DGN V7/V8, SHP, DXF, GeoJSON, CSV thuộc tính */
+/* QM LAND v18 – nạp địa chính từ ZIP: DGN V7/V8, SHP, DXF, GeoJSON, CSV thuộc tính */
+const NAP_VER = 'v18';
 
 /* ---------- lưu trữ trong máy ---------- */
 const napDB = () => new Promise((ok, no) => {
@@ -110,7 +111,7 @@ async function unzip(buf) {
   return out;
 }
 
-/* ---------- mã hóa chữ (tự nhận TCVN3 / Windows-1258 / UTF-8) ---------- */
+/* ---------- mã hóa chữ (tự nhận UTF-8 / TCVN3 / Windows-1258) ---------- */
 const TC_FROM = 'µ¸¶·¹¨»¾¼½Æ©ÇÊÈÉË®ÌÐÎÏÑªÒÕÓÔÖ×ÝØÜÞßãáâä«åèæçé¬êíëìîïóñòô\u00adõøö÷ùúýûüþ¡¢§£¤¥¦';
 const TC_TO   = 'àáảãạăằắẳẵặâầấẩẫậđèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵĂÂĐÊÔƠƯ';
 const tcvn = s => Array.from(s, c => { const i = TC_FROM.indexOf(c); return i < 0 ? c : TC_TO[i]; }).join('');
@@ -369,19 +370,21 @@ function dgn8LinkStr(e, want) {
   }
   return '';
 }
-/* chữ trong DGN V8: UTF-16 (có dấu FF FE hoặc FF FD) hoặc 8 bit (TCVN3...) */
+/* chữ trong DGN V8: UTF-16LE (có dấu FF FE / FF FD, độ dài có thể lẻ) hoặc 8 bit (TCVN3...) */
 function dgn8Text(s, o) {
-  const u16 = b => new TextDecoder('utf-16le').decode(b).replace(/\0[\s\S]*$/, '').trim();
-  if (s[0] === 0xff && s[1] === 0xfd) return u16(s.subarray(2));
-  if (s[0] === 0xff && s[1] === 0xfe) {
-    const body = s.subarray(2);
-    if (body.length > 0 && body.length % 2 === 0) {
-      const t = u16(body);
-      if (t && !/[\u0000-\u0008\u000e-\u001f\ufffd]/.test(t)) return t;
-    }
-    s = s.subarray(4);
+  const u16 = b => new TextDecoder('utf-16le').decode(b.subarray(0, b.length & ~1)).replace(/\0[\s\S]*$/, '').trim();
+  const clean = t => !!t && !/[\u0000-\u0008\u000e-\u001f\ufffd]/.test(t);
+  if ((s[0] === 0xff && s[1] === 0xfe) || (s[0] === 0xff && s[1] === 0xfd)) {
+    const t = u16(s.subarray(2)); if (clean(t)) return t.normalize('NFC');
+  } else if (s.length >= 4) {                       // UTF-16LE không có dấu đầu: byte lẻ đều ≤ 0x1F
+    let z = 0, n = 0; for (let i = 1; i < s.length; i += 2) { n++; if (s[i] <= 0x1f) z++; }
+    if (n && z / n >= 0.95) { const t = u16(s); if (clean(t)) return t.normalize('NFC'); }
   }
-  return decodeText(s, o).replace(/\0/g, '').trim();
+  if (s[0] === 0xff && (s[1] === 0xfe || s[1] === 0xfd)) {   // dự phòng: chữ 8 bit sau dấu nhận dạng
+    for (const k of [2, 3, 4]) { const t = decodeText(s.subarray(k), o).replace(/\0/g, '').trim(); if (clean(t)) return t.normalize('NFC'); }
+    return '';
+  }
+  return decodeText(s, o).replace(/\0/g, '').trim().normalize('NFC');
 }
 function readDgn8(u8, o) {
   const cf = cfbOpen(u8), P = cf.paths;
@@ -512,8 +515,10 @@ function readCsv(u8, o) {
 }
 
 /* ---------- chuyển một file thành bản ghi ---------- */
-const NUM_DEC = /^\d+[.,]\d+$/, LAND = /^[A-ZĐ]{2,4}(\+[A-ZĐ]{2,4})*$/, WORDS = /^[\p{L}][\p{L}\s.'\-]*$/u;
-const ADDR = /^(khoi|xom|thon|to|pho|duong|ngo|xa|phuong|thi tran|khu|ban)\b/;
+const NUM_DEC = /^\d+[.,]\d+$/, LAND = /^[A-ZĐ]{2,4}(\+[A-ZĐ]{2,4})*$/, WORDS = /^[\p{L}][\p{L}\p{M}\s.'\-]*$/u;
+const ADDR = /^(khối|xóm|thôn|khu phố|tiểu khu|tổ dân phố|ngõ|ngách|hẻm|xã|phường|thị trấn)(?![\p{L}])/iu;
+const ORGN = /^(công an|ubnd|ủy ban|uỷ ban|công ty|trường|hợp tác xã|htx|ngân hàng|nhà thờ|chùa|đình|đại học|bệnh viện|trung tâm|chi nhánh|nhà máy|xí nghiệp|doanh nghiệp|tổng công ty|đảng ủy|viện)(?![\p{L}])/iu;
+const CAPW = w => /^\p{Lu}/u.test(w);
 function toRecord(id, base, d, prj, o) {
   const sample = (d.polys[0] && d.polys[0].rings[0][0]) || (d.paths[0] && d.paths[0][0]);
   if (!sample) throw new Error('không có đường ranh (kiểm tra ô lớp ranh thửa)');
@@ -535,17 +540,20 @@ function toRecord(id, base, d, prj, o) {
     const q = bySize.find(q => t[0] >= q.bb[0] && t[0] <= q.bb[2] && t[1] >= q.bb[1] && t[1] <= q.bb[3] && inRings(q.rings, t[0], t[1]));
     if (q) q.in.push(t);
   }
-  const labs = d.texts.filter(t => !NUM_DEC.test(t[2])).map(t => [...cv.f(t[0], t[1]), t[2]]);   // bỏ số đo cạnh cho đỡ rối
+  const labs = d.texts.filter(t => !NUM_DEC.test(t[2])).map(t => [...cv.f(t[0], t[1]), t[2].normalize('NFC')]);
   for (const q of polys) {
-    const p = q.p, cx = (q.bb[0] + q.bb[2]) / 2, cy = (q.bb[1] + q.bb[3]) / 2, txt = q.in.map(t => t[2]);
+    const p = q.p, cx = (q.bb[0] + q.bb[2]) / 2, cy = (q.bb[1] + q.bb[3]) / 2, txt = q.in.map(t => t[2].normalize('NFC'));
     const nums = q.in.filter(t => /^\d{1,4}$/.test(t[2])).sort((a, b) => Math.hypot(a[0] - cx, a[1] - cy) - Math.hypot(b[0] - cx, b[1] - cy));
     if (nums[0] && !p['Số thửa']) p['Số thửa'] = nums[0][2];
     const lt = txt.find(t => LAND.test(t)); if (lt && !p['Loại đất']) p['Loại đất'] = lt;
+    const owners = [];
     for (const t of txt) {                                   // tên người sử dụng / địa chỉ ghi trên bản vẽ
-      if (!WORDS.test(t) || t.split(/\s+/).length < 2) continue;
-      if (ADDR.test(norm(t))) { if (!p['Địa chỉ']) p['Địa chỉ'] = t; }
-      else if (!p['Chủ sử dụng']) p['Chủ sử dụng'] = t;
+      if (!WORDS.test(t)) continue;
+      const ws = t.split(/\s+/);
+      if (ADDR.test(t)) { if (!p['Địa chỉ']) p['Địa chỉ'] = t; continue; }
+      if (ORGN.test(t) || (ws.length >= 2 && ws.length <= 5 && ws.every(CAPW))) { if (!owners.includes(t)) owners.push(t); }
     }
+    if (owners.length && !p['Chủ sử dụng']) p['Chủ sử dụng'] = owners.slice(0, 2).join(' · ');
     if (sheet && !p['Số tờ']) p['Số tờ'] = sheet;
     p['Khu vực'] = o.area; p['Tệp'] = base;
     if (!q.in.length) {
@@ -628,7 +636,8 @@ async function napImport(file, o, log) {
       await napTx('readwrite', s => s.put(rec)); ok++;
       const pt = rec.polys.length ? rec.polys[0].r[0] : rec.lines[0];
       first = first || pt;
-      log(`✅ ${base}: ${rec.polys.length} thửa, ${rec.labs.length} nhãn`);
+      const nOwner = rec.polys.filter(q => q.p['Chủ sử dụng']).length;
+      log(`✅ ${base}: ${rec.polys.length} thửa, ${nOwner} thửa có tên chủ, ${rec.labs.length} nhãn`);
       if (d.layers) log('Các lớp có trong file: ' + [...d.layers].join(', '));
       if (d.info) log(d.info);
       const smp = (d.texts || []).map(t => t[2]).filter(t => /[^\x00-\x7f]/.test(t)).slice(0, 6);
@@ -647,7 +656,7 @@ async function napImport(file, o, log) {
 /* ---------- giao diện ---------- */
 async function napOpen() {
   const recs = await napTx('readonly', s => s.getAll());
-  openSheet(`<h3>📂 Nạp dữ liệu địa chính</h3>
+  openSheet(`<h3>📂 Nạp dữ liệu địa chính · ${NAP_VER}</h3>
   <label class="mut small">Tên xã/phường của dữ liệu (bắt buộc)</label><input class="inp" id="nArea" value="${esc(store.get('napArea', ''))}">
   <label class="mut small">Kinh tuyến trục (Nghệ An = 104.75)</label><input class="inp" id="nLon" inputmode="decimal" value="104.75">
   <label class="mut small">Lớp ranh thửa DGN/DXF (cách nhau dấu phẩy, trống = tất cả)</label><input class="inp" id="nLay" placeholder="vd 10">
