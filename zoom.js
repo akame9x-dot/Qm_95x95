@@ -1,6 +1,6 @@
 'use strict';
-/* QM LAND v17 – ảnh nền (nhận ô xám Esri, phóng lớn ảnh mức thấp) + ẩn nhãn thửa, bấm mới hiện thông tin */
-const QM_VER = 'v17';
+/* QM LAND v19 – ảnh nền, nhãn thửa ẩn/hiện, tự ẩn chữ quy hoạch khi zoom sâu */
+const QM_VER = 'v19';
 if (cfg.nmax === undefined) cfg.nmax = 0;            // 0 = tự động
 if (!cfg.lblMode) cfg.lblMode = 'off';               // off | num | full
 BASES.esri.probe = true;
@@ -101,8 +101,17 @@ function drawScale() {
   let best = steps[0]; for (const v of steps) if (v / mpp <= 110) best = v;
   $('scaleBar').style.width = (best / mpp) + 'px';
   $('scaleTxt').textContent = best >= 1000 ? (best / 1000) + ' km' : best + ' m';
-  $('zoomTxt').textContent = QM_VER + ' · z' + view.z.toFixed(1) + ' · ảnh gốc z' + zinfo.nat + ' · ' + BASES[cfg.base].attr.split(',')[0];
+  const nv = typeof NAP_VER !== 'undefined' ? NAP_VER : '?';
+  $('zoomTxt').textContent = QM_VER + ' · nạp ' + nv + ' · z' + view.z.toFixed(1) + ' · ảnh gốc z' + zinfo.nat + ' · ' + BASES[cfg.base].attr.split(',')[0];
 }
+
+/* ================= CHỮ NHÃN QUY HOẠCH: TỰ ẨN KHI ZOOM SÂU ================= */
+const baseDrawPlan = drawPlan;
+drawPlan = function () {
+  const keep = cfg.glyphs;
+  if (cfg.glyphAuto !== false && view.z >= 17) cfg.glyphs = false;
+  try { baseDrawPlan(); } finally { cfg.glyphs = keep; }
+};
 
 /* ================= NHÃN THỬA: ẨN, BẤM MỚI HIỆN ================= */
 const LBL_FONT = '700 14px -apple-system,sans-serif';
@@ -115,7 +124,6 @@ function textLines(g, lines, X, Y) {
     g.fillStyle = '#fff'; g.fillText(t, X, y0 + i * lh);
   });
 }
-/* vẽ lớp địa chính: tắt nhãn gốc, chỉ vẽ nhãn theo chế độ đã chọn */
 const baseDrawCad = drawCad;
 drawCad = function () {
   const keep = cfg.cadLabels; cfg.cadLabels = cfg.lblMode === 'full';
@@ -133,7 +141,6 @@ drawCad = function () {
     g.fillStyle = sat ? '#fff' : '#000'; g.fillText(t, X, Y); cnt++;
   }
 };
-/* thửa đang chọn: hiện thông tin ngay trên bản đồ */
 const baseDrawTop = drawTop;
 drawTop = function () {
   baseDrawTop();
@@ -148,13 +155,13 @@ drawTop = function () {
   if (X < -100 || Y < -50 || X > W + 100 || Y > H + 50) return;
   textLines(gT, lines, X, Y);
 };
-/* thẻ thông tin thửa: sắp xếp theo thứ tự dễ đọc */
 cadCard = function (c, main) {
   const p = c.props || {}, used = new Set(), rows = [];
   for (const k of ['Số tờ', 'Số thửa', 'Chủ sử dụng', 'Địa chỉ', 'Loại đất', 'Mục đích', 'Diện tích']) if (p[k]) { rows.push([k, p[k]]); used.add(k); }
   for (const k in p) if (!used.has(k) && k !== 'Tệp' && k !== 'Khu vực') rows.push([CAD_KEYS[k.toLowerCase()] || k, p[k]]);
   rows.push(['Diện tích hình học', fmtArea(c.area)]);
-  const notes = (c.labels || []).filter(t => !/^\d+[.,]\d+$/.test(t) && !/^\d{1,2}$/.test(t) && t !== p['Số thửa'] && t !== p['Loại đất'] && t !== p['Chủ sử dụng']);
+  const skip = [p['Số thửa'], p['Loại đất'], p['Chủ sử dụng'], p['Địa chỉ']].filter(Boolean);
+  const notes = [...new Set(c.labels || [])].filter(t => !/^\d+[.,]\d+$/.test(t) && !/^\d{1,2}$/.test(t) && !skip.some(v => v === t || String(p['Chủ sử dụng'] || '').includes(t)));
   if (notes.length) rows.push(['Ghi chú trên bản vẽ', notes.join(' · ')]);
   if (p['Khu vực']) rows.push(['Khu vực', p['Khu vực']]);
   if (p['Tệp']) rows.push(['Tệp', p['Tệp']]);
@@ -176,13 +183,14 @@ applyCustom();
 const zoomOpenLayers = openLayers;
 openLayers = function () {
   zoomOpenLayers();
-  const rm = $('lcl'); if (rm && rm.closest('label')) rm.closest('label').remove();     // thay bằng mục chọn bên dưới
+  const rm = $('lcl'); if (rm && rm.closest('label')) rm.closest('label').remove();
   const h = $('sheetBody').querySelector('h3'); if (!h) return;
   h.insertAdjacentHTML('afterend', `<h4>Nhãn thửa trên bản đồ</h4>
   <select id="zLbl" class="inp">
     <option value="off">Ẩn (bấm vào thửa mới hiện thông tin)</option>
     <option value="num">Chỉ số thửa</option>
     <option value="full">Đầy đủ (dễ rối khi zoom xa)</option></select>
+  <label class="opt"><input type="checkbox" id="zGly"><span>Tự ẩn chữ nhãn quy hoạch (ODT, SKC…) khi zoom ≥ 17</span></label>
   <h4>Độ nét khi phóng to</h4>
   <div class="mut small">Ảnh vệ tinh hết dữ liệu ở mức zoom sâu sẽ được phóng lớn từ ảnh mức thấp hơn (mờ hơn nhưng không biến mất). Nếu vẫn thấy ô xám, chọn mức thấp hơn.</div>
   <select id="zNm" class="inp"><option value="0">Tự động (khuyên dùng)</option>${[15, 16, 17, 18, 19].map(v => `<option value="${v}">Ảnh gốc tối đa z${v}</option>`).join('')}</select>
@@ -192,6 +200,8 @@ openLayers = function () {
   <button class="btn sm" id="zSave">Dùng nền này</button></div>`);
   $('zLbl').value = cfg.lblMode;
   $('zLbl').onchange = e => { cfg.lblMode = e.target.value; saveCfg(); requestRender(true); scheduleVec(10); };
+  $('zGly').checked = cfg.glyphAuto !== false;
+  $('zGly').onchange = e => { cfg.glyphAuto = e.target.checked; saveCfg(); requestRender(true); scheduleVec(10); };
   $('zNm').value = String(cfg.nmax);
   $('zNm').onchange = e => { cfg.nmax = +e.target.value; saveCfg(); requestRender(true); };
   $('zSave').onclick = () => {
@@ -202,4 +212,4 @@ openLayers = function () {
   };
 };
 $('bLayers').onclick = openLayers;
-requestRender(true);
+requestRender(true); scheduleVec(10);
