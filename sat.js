@@ -1,8 +1,21 @@
 'use strict';
-/* QM LAND v20 – ảnh vệ tinh bổ sung: Esri Wayback (tự tìm bản nét nhất), Mapbox, MapTiler */
-const SAT_VER = 'v20';
+/* QM LAND v21 – ảnh vệ tinh bổ sung (Wayback/Mapbox/MapTiler) + ẩn đường phụ màu cam */
+const SAT_VER = 'v21';
 const WB_CFG = 'https://s3-us-west-2.amazonaws.com/config.maptiles.arcgis.com/waybackconfig.json';
 let wbList = null;
+
+/* ---------- lọc đường kẻ địa chính: ẩn đường phụ, tùy chọn chỉ thửa có số ---------- */
+if (cfg.cadLines === undefined) cfg.cadLines = false;     // đường phụ màu cam: mặc định ẩn
+if (cfg.cadOnlyNum === undefined) cfg.cadOnlyNum = false; // chỉ hiện ranh thửa có số thửa
+const satBaseQuery = query;
+query = function (ds, x0, y0, x1, y1) {
+  const r = satBaseQuery(ds, x0, y0, x1, y1);
+  if (ds && ds === C) {
+    if (!cfg.cadLines) r.Ln = [];
+    if (cfg.cadOnlyNum) r.P = r.P.filter(f => { const p = C.props[f]; return p && p['Số thửa']; });
+  }
+  return r;
+};
 
 /* ---------- khai báo các nền ảnh bổ sung ---------- */
 function applySat() {
@@ -15,10 +28,9 @@ function applySat() {
     BASES.maptiler = { name: 'MapTiler Satellite', short: '🛰 MapTiler', max: 20, url: 'https://api.maptiler.com/tiles/satellite-v2/{z}/{x}/{y}.jpg?key=' + encodeURIComponent(cfg.mtKey), attr: '© MapTiler © OpenStreetMap contributors', sat: true };
 }
 applySat();
-{ const saved = store.get('cfg', {}).base; if (saved && BASES[saved]) cfg.base = saved; }   // giữ lựa chọn nền sau khi mở lại
+{ const saved = store.get('cfg', {}).base; if (saved && BASES[saved]) cfg.base = saved; }
 updBaseBtn();
 
-/* mức ảnh gốc tối đa (ghi đè hàm trong zoom.js: chỉ giới hạn z18 cho nền Esri mặc định khi không kiểm tra được) */
 function nativeMax(base) {
   let m = base.max; const pin = base !== LABELS && cfg.nmax > 0;
   if (pin) return Math.min(m, cfg.nmax);
@@ -49,7 +61,6 @@ async function wbLoad() {
   }).filter(x => x.date).sort((a, b) => b.date.localeCompare(a.date));
   return wbList;
 }
-/* tải thử một ô ảnh: kiểm tra có dữ liệu thật không và đo độ nét */
 function probeImg(url) {
   return new Promise(res => {
     const im = new Image(); let done = false, tm = 0;
@@ -110,7 +121,10 @@ openLayers = function () {
   satOpenLayers();
   const h = $('sheetBody').querySelector('h3'); if (!h) return;
   const opts = Object.entries(BASES).map(([k, b]) => `<option value="${k}">${esc(b.name)}</option>`).join('');
-  h.insertAdjacentHTML('afterend', `<h4>Ảnh vệ tinh sắc nét hơn</h4>
+  h.insertAdjacentHTML('afterend', `<h4>Đường kẻ địa chính trên bản đồ</h4>
+  <label class="opt"><input type="checkbox" id="sNum"><span>Chỉ hiện ranh các thửa đã có số thửa</span></label>
+  <label class="opt"><input type="checkbox" id="sLn"><span>Hiện đường phụ màu cam (lưới, dấu +, đường chưa khép kín)</span></label>
+  <h4>Ảnh vệ tinh sắc nét hơn</h4>
   <label class="mut small">Nền ảnh đang dùng</label><select id="sSel" class="inp">${opts}</select>
   <button class="btn pri" id="sScan">🔎 Tìm bản ảnh nét nhất tại màn hình này (Esri Wayback)</button>
   <div class="mut small">Quét khoảng 60 bản ảnh theo ngày, tại đúng khu vực đang xem (tốn vài MB dữ liệu). Nên phóng to vào khu cần xem trước khi quét.</div>
@@ -120,6 +134,11 @@ openLayers = function () {
   <input id="sMt" class="inp" placeholder="Khóa MapTiler" value="${esc(cfg.mtKey || '')}">
   <div class="row"><button class="btn sm" id="sKeys">Lưu khóa</button><button class="btn sm" id="sEsri">Về Esri mặc định</button></div>
   <div class="mut small">Ảnh có thể cũ hoặc khác ngày chụp. Hãy kiểm tra điều khoản của từng nhà cung cấp trước khi dùng cho mục đích thương mại.</div>`);
+  const redraw = () => { saveCfg(); requestRender(true); scheduleVec(10); };
+  $('sLn').checked = !!cfg.cadLines;
+  $('sLn').onchange = e => { cfg.cadLines = e.target.checked; redraw(); };
+  $('sNum').checked = !!cfg.cadOnlyNum;
+  $('sNum').onchange = e => { cfg.cadOnlyNum = e.target.checked; redraw(); };
   $('sSel').value = cfg.base;
   $('sSel').onchange = e => { cfg.base = e.target.value; saveCfg(); updBaseBtn(); requestRender(true); scheduleVec(10); };
   $('sKeys').onclick = () => {
@@ -149,4 +168,4 @@ openLayers = function () {
   };
 };
 $('bLayers').onclick = openLayers;
-requestRender(true);
+requestRender(true); scheduleVec(10);
