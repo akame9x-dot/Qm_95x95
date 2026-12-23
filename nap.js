@@ -1,5 +1,5 @@
 'use strict';
-/* QM LAND – nạp địa chính từ ZIP: DGN V7/V8, SHP, DXF, GeoJSON, CSV thuộc tính */
+/* QM LAND v16 – nạp địa chính từ ZIP: DGN V7/V8, SHP, DXF, GeoJSON, CSV thuộc tính */
 
 /* ---------- lưu trữ trong máy ---------- */
 const napDB = () => new Promise((ok, no) => {
@@ -110,15 +110,23 @@ async function unzip(buf) {
   return out;
 }
 
-/* ---------- mã hóa chữ ---------- */
+/* ---------- mã hóa chữ (tự nhận TCVN3 / Windows-1258 / UTF-8) ---------- */
 const TC_FROM = 'µ¸¶·¹¨»¾¼½Æ©ÇÊÈÉË®ÌÐÎÏÑªÒÕÓÔÖ×ÝØÜÞßãáâä«åèæçé¬êíëìîïóñòô\u00adõøö÷ùúýûüþ¡¢§£¤¥¦';
 const TC_TO   = 'àáảãạăằắẳẵặâầấẩẫậđèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵĂÂĐÊÔƠƯ';
 const tcvn = s => Array.from(s, c => { const i = TC_FROM.indexOf(c); return i < 0 ? c : TC_TO[i]; }).join('');
+const VN_LOW = 'àáảãạăằắẳẵặâầấẩẫậđèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵ';
+const VN_SET = new Set((VN_LOW + VN_LOW.toUpperCase()).split(''));
+const vscore = s => { let n = 0; for (const c of s) { if (VN_SET.has(c)) n++; else if (c < ' ' || (c > '~' && c !== '\u00a0')) n -= 3; } return n; };
 function decodeText(u8, o) {
-  try { const s = new TextDecoder('utf-8', { fatal: true }).decode(u8); return o.tcvn ? tcvn(s) : s; }
-  catch (e) {
-    return o.tcvn ? tcvn(new TextDecoder('windows-1252').decode(u8)) : new TextDecoder('windows-1258').decode(u8).normalize('NFC');
-  }
+  let hi = false;
+  for (let i = 0; i < u8.length; i++) if (u8[i] > 127) { hi = true; break; }
+  if (!hi) return new TextDecoder().decode(u8);
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(u8); } catch (e) { }
+  const l1 = new TextDecoder('windows-1252').decode(u8), w = new TextDecoder('windows-1258').decode(u8).normalize('NFC'), t = tcvn(l1);
+  if (o.enc === 'tcvn') return t;
+  if (o.enc === 'latin') return w;
+  const a = vscore(t), b = vscore(w), c = vscore(l1);
+  return a >= b && a >= c ? t : b >= c ? w : l1;
 }
 
 /* ---------- VN-2000 -> WGS84 ---------- */
@@ -361,9 +369,18 @@ function dgn8LinkStr(e, want) {
   }
   return '';
 }
+/* chữ trong DGN V8: UTF-16 (có dấu FF FE hoặc FF FD) hoặc 8 bit (TCVN3...) */
 function dgn8Text(s, o) {
-  if (s[0] === 0xff && s[1] === 0xfd) return new TextDecoder('utf-16le').decode(s.subarray(2)).replace(/\0[\s\S]*$/, '').trim();
-  if (s[0] === 0xff && s[1] === 0xfe) s = s.subarray(4);
+  const u16 = b => new TextDecoder('utf-16le').decode(b).replace(/\0[\s\S]*$/, '').trim();
+  if (s[0] === 0xff && s[1] === 0xfd) return u16(s.subarray(2));
+  if (s[0] === 0xff && s[1] === 0xfe) {
+    const body = s.subarray(2);
+    if (body.length > 0 && body.length % 2 === 0) {
+      const t = u16(body);
+      if (t && !/[\u0000-\u0008\u000e-\u001f\ufffd]/.test(t)) return t;
+    }
+    s = s.subarray(4);
+  }
   return decodeText(s, o).replace(/\0/g, '').trim();
 }
 function readDgn8(u8, o) {
@@ -465,7 +482,7 @@ function readDxf(u8, o) {
   return out;
 }
 function readGeoJSON(u8) {
-  const j = JSON.parse(decodeText(u8, { tcvn: false })), out = { polys: [], paths: [], texts: [] };
+  const j = JSON.parse(decodeText(u8, {})), out = { polys: [], paths: [], texts: [] };
   const add = (g, p) => {
     if (!g) return; const c = g.coordinates, xy = r => r.map(a => [a[0], a[1]]);
     if (g.type === 'Polygon') out.polys.push({ rings: c.map(xy), p: cleanProps(p) });
@@ -495,6 +512,8 @@ function readCsv(u8, o) {
 }
 
 /* ---------- chuyển một file thành bản ghi ---------- */
+const NUM_DEC = /^\d+[.,]\d+$/, LAND = /^[A-ZĐ]{2,4}(\+[A-ZĐ]{2,4})*$/, WORDS = /^[\p{L}][\p{L}\s.'\-]*$/u;
+const ADDR = /^(khoi|xom|thon|to|pho|duong|ngo|xa|phuong|thi tran|khu|ban)\b/;
 function toRecord(id, base, d, prj, o) {
   const sample = (d.polys[0] && d.polys[0].rings[0][0]) || (d.paths[0] && d.paths[0][0]);
   if (!sample) throw new Error('không có đường ranh (kiểm tra ô lớp ranh thửa)');
@@ -514,15 +533,18 @@ function toRecord(id, base, d, prj, o) {
   const bySize = [...polys].sort((a, b) => a.a - b.a);
   for (const t of d.texts) {
     const q = bySize.find(q => t[0] >= q.bb[0] && t[0] <= q.bb[2] && t[1] >= q.bb[1] && t[1] <= q.bb[3] && inRings(q.rings, t[0], t[1]));
-    if (q) q.in.push(t[2]);
+    if (q) q.in.push(t);
   }
-  const labs = d.texts.map(t => [...cv.f(t[0], t[1]), t[2]]);
+  const labs = d.texts.filter(t => !NUM_DEC.test(t[2])).map(t => [...cv.f(t[0], t[1]), t[2]]);   // bỏ số đo cạnh cho đỡ rối
   for (const q of polys) {
-    const p = q.p;
-    for (const t of q.in) {
-      if (/^\d{1,5}$/.test(t)) p['Số thửa'] = p['Số thửa'] || t;
-      else if (/^\d+[.,]\d+$/.test(t)) p['Diện tích'] = p['Diện tích'] || t;
-      else if (/^[A-Z]{3}(\+[A-Z]{3})*$/.test(t)) p['Loại đất'] = p['Loại đất'] || t;
+    const p = q.p, cx = (q.bb[0] + q.bb[2]) / 2, cy = (q.bb[1] + q.bb[3]) / 2, txt = q.in.map(t => t[2]);
+    const nums = q.in.filter(t => /^\d{1,4}$/.test(t[2])).sort((a, b) => Math.hypot(a[0] - cx, a[1] - cy) - Math.hypot(b[0] - cx, b[1] - cy));
+    if (nums[0] && !p['Số thửa']) p['Số thửa'] = nums[0][2];
+    const lt = txt.find(t => LAND.test(t)); if (lt && !p['Loại đất']) p['Loại đất'] = lt;
+    for (const t of txt) {                                   // tên người sử dụng / địa chỉ ghi trên bản vẽ
+      if (!WORDS.test(t) || t.split(/\s+/).length < 2) continue;
+      if (ADDR.test(norm(t))) { if (!p['Địa chỉ']) p['Địa chỉ'] = t; }
+      else if (!p['Chủ sử dụng']) p['Chủ sử dụng'] = t;
     }
     if (sheet && !p['Số tờ']) p['Số tờ'] = sheet;
     p['Khu vực'] = o.area; p['Tệp'] = base;
@@ -609,6 +631,8 @@ async function napImport(file, o, log) {
       log(`✅ ${base}: ${rec.polys.length} thửa, ${rec.labs.length} nhãn`);
       if (d.layers) log('Các lớp có trong file: ' + [...d.layers].join(', '));
       if (d.info) log(d.info);
+      const smp = (d.texts || []).map(t => t[2]).filter(t => /[^\x00-\x7f]/.test(t)).slice(0, 6);
+      if (smp.length) log('Mẫu chữ có dấu: ' + smp.join(' | '));
       if (d.skipped && Object.keys(d.skipped).length) log('Bỏ qua: ' + Object.entries(d.skipped).map(([k, v]) => k + ' ×' + v).join(', '));
       if (pt && (pt[0] < 103 || pt[0] > 106.5 || pt[1] < 18 || pt[1] > 20.5)) log('⚠️ Vị trí ngoài Nghệ An – kiểm tra kinh tuyến trục.');
     } catch (e) { log('❌ ' + base + ': ' + e.message); }
@@ -627,7 +651,8 @@ async function napOpen() {
   <label class="mut small">Tên xã/phường của dữ liệu (bắt buộc)</label><input class="inp" id="nArea" value="${esc(store.get('napArea', ''))}">
   <label class="mut small">Kinh tuyến trục (Nghệ An = 104.75)</label><input class="inp" id="nLon" inputmode="decimal" value="104.75">
   <label class="mut small">Lớp ranh thửa DGN/DXF (cách nhau dấu phẩy, trống = tất cả)</label><input class="inp" id="nLay" placeholder="vd 10">
-  <label class="opt"><input type="checkbox" id="nTc"><span>Chữ dùng font TCVN3 (.VnTime)</span></label>
+  <label class="mut small">Font chữ tiếng Việt trong file</label>
+  <select id="nEnc" class="inp"><option value="auto">Tự động (khuyên dùng)</option><option value="tcvn">TCVN3 (.VnTime)</option><option value="latin">Windows-1258 / khác</option></select>
   <label class="btn pri">Chọn file ZIP<input type="file" id="nFile" accept=".zip,application/zip" style="display:none"></label>
   <div id="nLog" class="small"></div><h4>Đã nạp (${recs.length})</h4>
   ${recs.map((r, i) => `<div class="card"><b>${esc(r.id)}</b><div class="mut small">${r.attrs ? r.attrs.length + ' dòng thuộc tính' : r.polys.length + ' thửa'}</div><button class="btn sm dng nDel" data-i="${i}">Xóa</button></div>`).join('')}
@@ -635,7 +660,7 @@ async function napOpen() {
     const log = t => { const d = document.createElement('div'); d.textContent = t; const box = $('nLog'); if (box) box.appendChild(d); };
     $('nFile').onchange = async e => {
       const f = e.target.files[0]; if (!f) return; $('nLog').textContent = '';
-      const o = { area: $('nArea').value.trim(), lon0: parseFloat($('nLon').value.replace(',', '.')) || 104.75, layers: $('nLay').value, tcvn: $('nTc').checked };
+      const o = { area: $('nArea').value.trim(), lon0: parseFloat($('nLon').value.replace(',', '.')) || 104.75, layers: $('nLay').value, enc: $('nEnc').value };
       e.target.value = '';
       if (!o.area) { log('❌ Hãy nhập tên xã/phường trước.'); return; }
       store.set('napArea', o.area);
